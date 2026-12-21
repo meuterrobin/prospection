@@ -258,7 +258,7 @@ async function loadAll() {
   // Partie Cyclisme (MetaLab) : lisible par les administrateurs seulement, vide pour les autres
   const [ma, me] = await Promise.all([
     sb.from("metalab_automations").select("*").order("keyword"),
-    sb.from("metalab_events").select("kind,platform,username,text,keyword,dm_status,created_at").in("kind", ["mot_cle", "doublon"]).order("created_at", { ascending: false }).limit(3000),
+    sb.from("metalab_events").select("kind,platform,username,text,keyword,dm_status,created_at,followup_at").in("kind", ["mot_cle", "doublon"]).order("created_at", { ascending: false }).limit(3000),
   ]);
   S.mlAutos = ma.data || [];
   S.mlEvents = me.data || [];
@@ -621,6 +621,7 @@ function viewCyclisme() {
       a.message_facebook !== a.message_instagram ? `<div class="mlabel">Message privé · Facebook</div><p class="bubble">${tpl(a.message_facebook, a)}</p><span class="qbtn">${esc(a.button)}</span>` : "",
       a.public_replies?.length ? `<div class="mlabel">Sous le commentaire, une au hasard</div>${a.public_replies.map((r) => `<p class="bubble">${tpl(r, a)}</p>`).join("")}` : "",
       a.duplicate_replies?.length ? `<div class="mlabel">S'il recommente après l'avoir reçu</div>${a.duplicate_replies.map((r) => `<p class="bubble">${tpl(r, a)}</p>`).join("")}` : "",
+      a.followup_text ? `<div class="mlabel">${a.followup_hours || 24} h plus tard, envoyé à la main</div><p class="bubble">${tpl(a.followup_text, a)}</p>` : "",
     ].join("");
     return `<section class="card auto">
     <div class="auto-head"><h2 class="kw">${esc(a.keyword)}</h2><span class="chip ${a.active ? "" : "grey"}">${a.active ? "Actif" : "En pause"}</span></div>
@@ -639,6 +640,21 @@ function viewCyclisme() {
       <span class="l2">${e.platform === "instagram" ? "Instagram" : "Facebook"} · ${esc(e.text || "")}</span>
       <span class="l3"><span class="tag ${cls}">${esc(lab)}</span></span></span></div>`;
   }).join("");
+  // À relancer : guide reçu depuis plus de followup_hours, moins de 7 jours, pas encore relancé.
+  // La relance part à la main (point de setting) : Meta refuse un second message automatique.
+  const now = Date.now();
+  const due = S.mlEvents.filter((e) => sentOk(e) && !e.followup_at && (S.filter === "all" || e.platform === S.filter) && (() => {
+    const a = S.mlAutos.find((x) => x.keyword === e.keyword);
+    const age = (now - new Date(e.created_at).getTime()) / 3600000;
+    return a?.followup_text && age >= (a.followup_hours || 24) && age <= 168;
+  })());
+  const relance = S.mlAutos.find((x) => x.followup_text)?.followup_text || "";
+  const dueRows = due.map((e) => {
+    const who = e.platform === "instagram" && e.username ? "@" + e.username : e.username || "Sans nom";
+    return `<div class="item"><span class="ini" aria-hidden="true">${esc(who.replace("@", "").charAt(0).toUpperCase())}</span>
+      <span class="body"><span class="l1"><b>${esc(who)}</b><span class="time">guide ${esc(ago(e.created_at))}</span></span>
+      <span class="l2">${e.platform === "instagram" ? "Instagram" : "Facebook"}</span></span></div>`;
+  }).join("");
   return `${filterRow([[7, "7 jours"], [30, "30 jours"], [0, "Tout"]], S.period, "period")}
   <div class="kpis" style="margin-bottom:6px">
     <div class="kpi"><span>Guides envoyés</span><b>${ev.filter(sentOk).length}</b></div>
@@ -646,6 +662,9 @@ function viewCyclisme() {
   </div>
   <div class="section"><h2>Mots-clés</h2><span class="muted">${S.mlAutos.length || ""}</span></div>
   ${cards || `<div class="card"><div class="empty">Aucune automatisation.</div></div>`}
+  <div class="section"><h2>À relancer</h2><span class="muted">${due.length || ""}</span></div>
+  <div class="list">${dueRows || `<div class="empty">Personne à relancer pour l'instant.</div>`}</div>
+  ${relance ? `<p class="note">Relance prévue : « ${esc(relance)} ». Claude la prépare dans le point de setting, tu valides, il l'envoie.</p>` : ""}
   <div class="section"><h2>Derniers commentaires</h2><span class="muted">${ev.length || ""}</span></div>
   <div class="list">${rows || `<div class="empty">Personne n'a encore commenté le mot-clé.</div>`}</div>
   <p class="note">Ces personnes restent en dehors du suivi des prospects Inner Clarity. Pour créer ou modifier un mot-clé, demande à Claude.</p>`;
