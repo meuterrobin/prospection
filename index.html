@@ -192,7 +192,7 @@ const KIND = { comment: "Commentaire", reply: "Réponse sous le commentaire", dm
 const ORDER = { a_repondre: 0, perso: 1, relance: 2, en_attente: 3, rien: 4 };
 const RDV = { a_venir: ["", "À venir"], fait: ["grey", "Fait"], absent: ["warm", "Absent"], annule: ["grey", "Annulé"], client: ["", "Client"] };
 
-const S = { session: null, me: null, members: [], contacts: [], autos: [], events: [], suivi: [], props: [], bookings: [], view: "", filter: "all", search: "", limit: 60, plusTab: "rdv", period: 30 };
+const S = { session: null, me: null, members: [], contacts: [], autos: [], events: [], suivi: [], props: [], bookings: [], view: "", filter: "all", search: "", limit: 60, plusTab: "rdv", period: 30, compte: "meditation", mlAutos: [], mlEvents: [] };
 const app = document.getElementById("app");
 
 // ---------- utilitaires ----------
@@ -255,6 +255,13 @@ async function loadAll() {
     sb.from("setting_messages").select("*").in("statut", ["a_valider", "valide"]).order("cree_le", { ascending: true }),
     sb.from("bookings").select("*").order("start_time", { ascending: false }).limit(300),
   ]);
+  // Partie Cyclisme (MetaLab) : lisible par les administrateurs seulement, vide pour les autres
+  const [ma, me] = await Promise.all([
+    sb.from("metalab_automations").select("*").order("keyword"),
+    sb.from("metalab_events").select("kind,platform,username,text,keyword,dm_status,created_at").in("kind", ["mot_cle", "doublon"]).order("created_at", { ascending: false }).limit(3000),
+  ]);
+  S.mlAutos = ma.data || [];
+  S.mlEvents = me.data || [];
   S.members = m.data || [];
   S.contacts = c.data || [];
   S.autos = a.data || [];
@@ -598,8 +605,57 @@ function viewAutomations() {
   <p class="note">Pour créer ou modifier une automatisation, demande à Claude.</p>`;
 }
 
+// ---------- partie Cyclisme (MetaLab Cycling) ----------
+// Mots-clés du compte vélo : un commentaire, un message privé avec le guide, une réponse sous le commentaire.
+// Rien de ce compte n'entre dans le suivi des prospects Inner Clarity.
+function viewCyclisme() {
+  const since = S.period ? Date.now() - S.period * 86400000 : 0;
+  const ev = S.mlEvents.filter((e) => new Date(e.created_at).getTime() >= since && (S.filter === "all" || e.platform === S.filter));
+  const sentOk = (e) => e.kind === "mot_cle" && e.dm_status === 200;
+  const refused = (e) => e.kind === "mot_cle" && e.dm_status && e.dm_status !== 200;
+  const cards = S.mlAutos.map((a) => {
+    const mine = ev.filter((e) => e.keyword === a.keyword);
+    const dup = mine.filter((e) => e.kind === "doublon").length;
+    const msg = [
+      `<div class="mlabel">Message privé${a.message_facebook === a.message_instagram ? "" : " · Instagram"}</div><p class="bubble">${tpl(a.message_instagram, a)}</p><span class="qbtn">${esc(a.button)}</span>`,
+      a.message_facebook !== a.message_instagram ? `<div class="mlabel">Message privé · Facebook</div><p class="bubble">${tpl(a.message_facebook, a)}</p><span class="qbtn">${esc(a.button)}</span>` : "",
+      a.public_replies?.length ? `<div class="mlabel">Sous le commentaire, une au hasard</div>${a.public_replies.map((r) => `<p class="bubble">${tpl(r, a)}</p>`).join("")}` : "",
+      a.duplicate_replies?.length ? `<div class="mlabel">S'il recommente après l'avoir reçu</div>${a.duplicate_replies.map((r) => `<p class="bubble">${tpl(r, a)}</p>`).join("")}` : "",
+    ].join("");
+    return `<section class="card auto">
+    <div class="auto-head"><h2 class="kw">${esc(a.keyword)}</h2><span class="chip ${a.active ? "" : "grey"}">${a.active ? "Actif" : "En pause"}</span></div>
+    <div class="minis"><div class="mini"><span>Commentaires</span><b>${mine.length}</b></div><div class="mini"><span>Guides envoyés</span><b>${mine.filter(sentOk).length}</b></div><div class="mini"><span>Refusés</span><b>${mine.filter(refused).length}</b></div></div>
+    <details class="msgs"><summary>Détails et messages</summary>
+    <p class="note">Le bouton ouvre <a href="${esc(a.resource_url)}" target="_blank" rel="noopener">le guide</a>.${dup ? ` ${dup} personne${dup > 1 ? "s ont" : " a"} recommenté après l'avoir reçu.` : ""}</p>
+    ${msg}<p class="note"><span class="ph">prénom</span> est remplacé par le prénom sur Facebook quand il est connu.</p></details>
+  </section>`;
+  }).join("");
+  const state = (e) => (e.kind === "doublon" ? ["", "Déjà reçu"] : sentOk(e) ? ["", "Guide envoyé"] : refused(e) ? ["warm", "Refusé"] : ["", "En cours"]);
+  const rows = ev.slice(0, 40).map((e) => {
+    const who = e.platform === "instagram" && e.username ? "@" + e.username : e.username || "Sans nom";
+    const [cls, lab] = state(e);
+    return `<div class="item"><span class="ini" aria-hidden="true">${esc(who.replace("@", "").charAt(0).toUpperCase())}</span>
+      <span class="body"><span class="l1"><b>${esc(who)}</b><span class="time">${esc(ago(e.created_at))}</span></span>
+      <span class="l2">${e.platform === "instagram" ? "Instagram" : "Facebook"} · ${esc(e.text || "")}</span>
+      <span class="l3"><span class="tag ${cls}">${esc(lab)}</span></span></span></div>`;
+  }).join("");
+  return `${filterRow([[7, "7 jours"], [30, "30 jours"], [0, "Tout"]], S.period, "period")}
+  <div class="kpis" style="margin-bottom:6px">
+    <div class="kpi"><span>Guides envoyés</span><b>${ev.filter(sentOk).length}</b></div>
+    <div class="kpi"><span>Refusés par Meta</span><b>${ev.filter(refused).length}</b></div>
+  </div>
+  <div class="section"><h2>Mots-clés</h2><span class="muted">${S.mlAutos.length || ""}</span></div>
+  ${cards || `<div class="card"><div class="empty">Aucune automatisation.</div></div>`}
+  <div class="section"><h2>Derniers commentaires</h2><span class="muted">${ev.length || ""}</span></div>
+  <div class="list">${rows || `<div class="empty">Personne n'a encore commenté le mot-clé.</div>`}</div>
+  <p class="note">Ces personnes restent en dehors du suivi des prospects Inner Clarity. Pour créer ou modifier un mot-clé, demande à Claude.</p>`;
+}
+
 function viewAutomationsPage() {
-  return `<main class="wrap">${header("Mots-clés", "Automatisations.", "")}${viewAutomations()}</main>${nav("automatisations")}`;
+  const both = isAdmin() && S.mlAutos.length > 0;
+  const velo = both && S.compte === "cyclisme";
+  const seg = both ? `<div class="seg" role="group" aria-label="Compte" style="grid-template-columns:repeat(2,minmax(0,1fr))">${[["meditation", "Méditation"], ["cyclisme", "Cyclisme"]].map(([k, l]) => `<button data-act="compte" data-v="${k}" aria-pressed="${(velo ? "cyclisme" : "meditation") === k}">${l}</button>`).join("")}</div>` : "";
+  return `<main class="wrap">${header(velo ? "MetaLab Cycling" : "Mots-clés", "Automatisations.", "")}${seg}${velo ? viewCyclisme() : viewAutomations()}</main>${nav("automatisations")}`;
 }
 
 function viewPlus() {
@@ -669,6 +725,7 @@ app.addEventListener("click", async (e) => {
   if (act === "view") { S.view = v; S.limit = 60; return render(); }
   if (act === "more") { S.limit += 120; return render(); }
   if (act === "plustab") { S.plusTab = v; return render(); }
+  if (act === "compte") { S.compte = v; return render(); }
   if (act === "period") { S.period = Number(v); return render(); }
   if (act === "logout") {
     if (S.me) return dialog(`<h2>Se déconnecter ?</h2><p class="sub">Connecté en tant que ${esc(S.me.display_name)}.</p>`, logout);
